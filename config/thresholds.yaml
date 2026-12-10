@@ -1,0 +1,66 @@
+# Speed bands, effort rules and physical-plausibility limits.
+# Absolute bands follow commonly used thresholds in the football literature.
+# Exact cut-offs vary between providers; treat them as configurable conventions.
+
+speed_band_order: [walk, jog, run, hsr, sprint]
+
+presets:
+  absolute_default:
+    mode: absolute
+    unit: kmh
+    description: "Commonly used absolute bands (km/h). Vary between providers."
+    bands:
+      walk: [0.0, 7.2]
+      jog: [7.2, 14.4]
+      run: [14.4, 19.8]
+      hsr: [19.8, 25.2]
+      sprint: [25.2, 99.0]
+  relative_individual:
+    mode: relative
+    unit: pct_max_speed
+    description: "Bands as a percentage of each player's profile maximum speed."
+    bands:
+      walk: [0.0, 25.0]
+      jog: [25.0, 50.0]
+      run: [50.0, 70.0]
+      hsr: [70.0, 85.0]
+      sprint: [85.0, 1000.0]
+
+efforts:
+  min_dwell_s: 1.0          # minimum continuous time above threshold to count an HSR / sprint effort
+  merge_gap_s: 1.0          # gaps shorter than this inside an effort are merged
+
+accel_events:
+  threshold_ms2: 3.0        # |a| >= threshold. Common variants: 2.0 and 3.0 m/s^2
+  min_duration_s: 0.5
+  variants_ms2: [2.0, 3.0]
+
+validation:
+  x_min: 0.0
+  x_max: 105.0
+  y_min: 0.0
+  y_max: 68.0
+  max_speed_ms: 11.0
+  max_abs_accel_ms2: 8.0
+  max_interp_gap_s: 3.0
+
+load:
+  acute_days: 7
+  chronic_days: 28
+  ewma_acute_span: 7
+  ewma_chronic_span: 28
+
+positioning:
+  heatmap_bins_x: 21
+  heatmap_bins_y: 14
+
+tactical:
+  min_edge_passes: 3
+  low_involvement_percentile: 20
+  progressive_min_gain_m: 10.0
+  progressive_rel_gain: 0.25
+
+fusion:
+  gnss_sigma_m: 0.4
+  video_sigma_m: 1.0
+  process_noise: 0.8

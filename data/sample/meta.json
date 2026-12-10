@@ -1,0 +1,9 @@
+{
+  "seed": 42,
+  "scenario": "baseline",
+  "duration_min": 20,
+  "targets": "",
+  "match_session_id": "M006",
+  "reference_date": "2026-11-28",
+  "sample_note": "Trimmed sample: match-only full-resolution tables; one IMU window per event type per player."
+}

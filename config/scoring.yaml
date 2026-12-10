@@ -1,0 +1,96 @@
+# Biomechanics scorecard mappings, monitoring rules and recommendation triggers.
+# All values are prototype conventions for simulated data, documented in docs/METHODOLOGY.md.
+
+biomech_label: "Simulated indicator, not a clinically validated measurement."
+
+biomech_dimensions:
+  trunk_stability:
+    title: "Trunk stability"
+    description: "Trunk pitch excursion and trunk angular-velocity RMS during acceleration and deceleration events."
+    event_types: [accel, decel]
+    features:
+      trunk_pitch_mean_deg: {good: 12.0, poor: 28.0}
+      trunk_angvel_rms_dps: {good: 60.0, poor: 140.0}
+  deceleration_consistency:
+    title: "Deceleration consistency"
+    description: "Coefficient of variation of peak deceleration and trunk pitch across deceleration events."
+    event_types: [decel]
+    features:
+      decel_peak_cv: {good: 0.10, poor: 0.40}
+      decel_pitch_cv: {good: 0.12, poor: 0.45}
+  movement_symmetry:
+    title: "Movement symmetry"
+    description: "Mean left/right step-impact asymmetry from the trunk IMU (proxy)."
+    event_types: [accel, decel, sprint, cod]
+    features:
+      asymmetry_mean_pct: {good: 3.0, poor: 14.0}
+  cod_quality:
+    title: "Change-of-direction quality"
+    description: "Exit/entry speed retention and trunk yaw-rate control during change-of-direction events."
+    event_types: [cod]
+    features:
+      cod_retention_mean: {good: 0.85, poor: 0.50}
+      cod_angvel_mean_dps: {good: 90.0, poor: 200.0}
+  landing_consistency:
+    title: "Landing consistency"
+    description: "Coefficient of variation of landing impact and ground-contact proxy across landing events."
+    event_types: [landing]
+    features:
+      landing_impact_cv: {good: 0.08, poor: 0.35}
+      ground_contact_cv: {good: 0.08, poor: 0.35}
+
+fatigue_window_min: 15        # first vs last N minutes (scaled to session duration in demo mode)
+
+monitoring:
+  attention_z: 1.5
+  review_z: 2.0
+  review_min_variables_at_attention: 2
+  trend_min_sessions: 5        # monotonic trend over this many consecutive sessions
+  trend_min_change_sd: 1.0     # total change across the trend, in baseline SD units
+  sd_floor_cv: 0.12            # baseline SD floor as fraction of baseline mean (avoids over-sensitivity)
+  variables:
+    hsr_dist:
+      label: "High-speed running distance (7-day)"
+      source: load_sum
+      unit: m
+      direction: up
+    sprint_dist:
+      label: "Sprint distance (7-day)"
+      source: load_sum
+      unit: m
+      direction: both
+    decel_count:
+      label: "Deceleration count (7-day)"
+      source: load_sum
+      unit: count
+      direction: up
+    asymmetry_pct:
+      label: "Movement asymmetry proxy (7-day mean)"
+      source: biomech_mean
+      unit: "%"
+      direction: up
+    consistency_cv:
+      label: "Deceleration/landing variability CV (7-day mean)"
+      source: biomech_mean
+      unit: CV
+      direction: up
+    thermal_lr_c:
+      label: "Thermal L/R difference, max region (7-day mean)"
+      source: thermal_mean
+      unit: "degC"
+      direction: up
+
+thermal:
+  lr_flag_c: 0.5
+
+tactical_rules:
+  low_involvement_percentile: 20
+
+recommendations:
+  workload_hsr_z: 1.5
+  sprint_decline_z: 1.5
+  consistency_score_max: 55
+  consistency_cv_z: 1.5
+  asymmetry_z: 1.5
+  tactical_low_percentile: 20
+  improvement_min_delta: 8.0

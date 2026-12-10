@@ -1,0 +1,37 @@
+session_id,type,date,day_index,md_label,duration_min,opponent,intensity_target,has_full_res,provenance
+T001,training,2026-10-18,-41,MD+1,8.89,,0.35,False,simulated
+T002,training,2026-10-20,-39,MD-4,15.56,,0.7,False,simulated
+T003,training,2026-10-21,-38,MD-3,17.78,,0.85,False,simulated
+T004,training,2026-10-22,-37,MD-2,13.33,,0.75,False,simulated
+T005,training,2026-10-23,-36,MD-1,10.0,,0.5,False,simulated
+M001,match,2026-10-24,-35,MD,20.0,Opponent 1,1.0,False,simulated
+T006,training,2026-10-25,-34,MD+1,8.89,,0.35,False,simulated
+T007,training,2026-10-27,-32,MD-4,15.56,,0.7,False,simulated
+T008,training,2026-10-28,-31,MD-3,17.78,,0.85,False,simulated
+T009,training,2026-10-29,-30,MD-2,13.33,,0.75,False,simulated
+T010,training,2026-10-30,-29,MD-1,10.0,,0.5,False,simulated
+M002,match,2026-10-31,-28,MD,20.0,Opponent 2,1.0,False,simulated
+T011,training,2026-11-01,-27,MD+1,8.89,,0.35,False,simulated
+T012,training,2026-11-03,-25,MD-4,15.56,,0.7,False,simulated
+T013,training,2026-11-04,-24,MD-3,17.78,,0.85,False,simulated
+T014,training,2026-11-05,-23,MD-2,13.33,,0.75,False,simulated
+T015,training,2026-11-06,-22,MD-1,10.0,,0.5,False,simulated
+M003,match,2026-11-07,-21,MD,20.0,Opponent 3,1.0,False,simulated
+T016,training,2026-11-08,-20,MD+1,8.89,,0.35,False,simulated
+T017,training,2026-11-10,-18,MD-4,15.56,,0.7,False,simulated
+T018,training,2026-11-11,-17,MD-3,17.78,,0.85,False,simulated
+T019,training,2026-11-12,-16,MD-2,13.33,,0.75,False,simulated
+T020,training,2026-11-13,-15,MD-1,10.0,,0.5,False,simulated
+M004,match,2026-11-14,-14,MD,20.0,Opponent 4,1.0,False,simulated
+T021,training,2026-11-15,-13,MD+1,8.89,,0.35,False,simulated
+T022,training,2026-11-17,-11,MD-4,15.56,,0.7,False,simulated
+T023,training,2026-11-18,-10,MD-3,17.78,,0.85,False,simulated
+T024,training,2026-11-19,-9,MD-2,13.33,,0.75,False,simulated
+T025,training,2026-11-20,-8,MD-1,10.0,,0.5,False,simulated
+M005,match,2026-11-21,-7,MD,20.0,Opponent 5,1.0,False,simulated
+T026,training,2026-11-22,-6,MD+1,8.89,,0.35,False,simulated
+T027,training,2026-11-24,-4,MD-4,15.56,,0.7,False,simulated
+T028,training,2026-11-25,-3,MD-3,17.78,,0.85,False,simulated
+T029,training,2026-11-26,-2,MD-2,13.33,,0.75,False,simulated
+T030,training,2026-11-27,-1,MD-1,10.0,,0.5,False,simulated
+M006,match,2026-11-28,0,MD,20.0,AWY,1.0,True,simulated
