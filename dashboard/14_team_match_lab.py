@@ -1,8 +1,9 @@
 """Team Match Lab: whole-team analysis from one fixed match camera.
 
-Steps: choose a source, mark pitch points (calibration), detect and track every player, check the teams, then read
-the report (heatmaps, team shape, distances) and tag events and cut clips. Full matches are processed with
-tools/process_match.py on the laptop and opened here.
+Steps: choose a source, mark pitch points (calibration), detect and track every player and the ball, check the teams,
+then read the coach summary, the on-ball analysis (passes, shots, xG, xT, xA, pass networks), team shape and running,
+and tag events and cut clips. Videos longer than 10 minutes are processed in the background on this laptop, in
+5-minute chunks that survive a restart; a match can be built from several files (halves or 15-minute parts).
 """
 from __future__ import annotations
 
@@ -17,14 +18,18 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from match_analysis import events as ev
+from match_analysis import jobs
 from match_analysis import report as rp
 from match_analysis import store
+from match_analysis import xmodels as xm
+from match_analysis.insights import GLOSSARY
 from match_analysis.calibration import PitchSpec, draw_overlay, fit, landmarks, residuals
-from match_analysis.pipeline import MatchConfig, build_tracks, detect_frames, detect_match
+from match_analysis.pipeline import MatchConfig, build_tracks, detect_frames, detect_match, split_detections
 
 K = "tm_"
-SOURCES = ["Demo match (synthetic, 60 s)", "Video file on this computer", "Upload a video (up to 200 MB)",
+SOURCES = ["Demo match (synthetic, 3 min)", "Video file on this computer", "Upload a video (up to 4 GB)",
            "Open a processed match"]
+DEMO_S = 180.0
 IN_PAGE_MAX_MIN = 10.0
 GRID_PX = 12
 
@@ -39,10 +44,10 @@ def put(key, value):
 
 # ---------- sources ----------
 
-@st.cache_resource(show_spinner="Building the synthetic match (about 2 s)...")
+@st.cache_resource(show_spinner="Building the synthetic match (about 5 s)...")
 def demo_match():
     from match_analysis.synthetic import make_match
-    return make_match(60.0, 5.0)
+    return make_match(DEMO_S, 5.0)
 
 
 def video_frame(path: str, t: float) -> np.ndarray | None:
@@ -58,7 +63,11 @@ def frame_at(t: float) -> np.ndarray | None:
     if ss("kind") == "demo":
         m = demo_match()
         return m.frames[int(np.argmin(np.abs(m.times - t)))]
-    return video_frame(ss("video"), t) if ss("video") else None
+    meta = ss("meta") or {}
+    if jobs.parts(meta) and len(jobs.parts(meta)) > 1:
+        hit = jobs.part_at(meta, t)
+        return video_frame(hit[0], hit[1]) if hit and Path(hit[0]).exists() else None
+    return video_frame(ss("video"), t - float(ss("offset", 0.0))) if ss("video") else None
 
 
 def frames_between(t0: float, t1: float, fps_out: float):
@@ -70,9 +79,17 @@ def frames_between(t0: float, t1: float, fps_out: float):
                 yield i, float(t), m.frames[i]
         return
     from computer_vision.video_io import iter_frames, video_info
-    info = video_info(ss("video"))
+    meta = ss("meta") or {}
+    path, off = ss("video"), float(ss("offset", 0.0))
+    if jobs.parts(meta) and len(jobs.parts(meta)) > 1:
+        hit = jobs.part_at(meta, t0)
+        if not hit or not Path(hit[0]).exists():
+            return
+        path, off = hit[0], t0 - hit[1]
+    info = video_info(path)
     stride = max(1, int(round(info.fps / fps_out)))
-    yield from iter_frames(ss("video"), t0, t1, stride, long_side=None, max_frames=100000)
+    for i, t, f in iter_frames(path, t0 - off, t1 - off, stride, long_side=None, max_frames=100000):
+        yield i, t + off, f
 
 
 def jpeg_uri(img: np.ndarray, quality: int = 80) -> str:
@@ -99,44 +116,50 @@ def source_step() -> None:
             put("cal", None)
             put("det", None)
             put("tracks", None)
+            put("meta", None)
+            put("offset", 0.0)
+            put("onball_fix", None)
         st.caption("Simulated 11 v 11 in a 4-4-2 with a referee, filmed from an elevated camera on the halfway line. "
-                   "Ground truth is known, so the page also reports how accurate the tracking was. Real footage is "
-                   "harder, so treat the demo accuracy as an upper bound.")
+                   "Players pass, dribble, shoot and tackle; the true positions and events are known, so the page also "
+                   "reports how accurate tracking and event detection were. Real footage is harder, so treat the demo "
+                   "accuracy as an upper bound.")
     elif src == SOURCES[1]:
         p = st.text_input("Full path of the match video", key=K + "path",
                           placeholder="D:/matches/2026-12-14_u17_v_city.mp4").strip().strip('"')
         if p:
             set_video(p)
     elif src == SOURCES[2]:
+        st.caption("For a full match, 'Video file on this computer' is faster (nothing is copied). Uploading also works "
+                   "for 15-minute parts: process each one and add it to the same match in step 3.")
         up = st.file_uploader("Video (mp4 / mov / avi / mkv)", type=["mp4", "mov", "avi", "mkv", "m4v"], key=K + "up")
         if up is not None:
             path = Path(tempfile.gettempdir()) / f"tm_{abs(hash((up.name, up.size)))}{Path(up.name).suffix}"
             if not path.exists():
-                path.write_bytes(up.getvalue())
+                with open(path, "wb") as fh:                 # copy in blocks, not all at once in memory
+                    up.seek(0)
+                    while True:
+                        block = up.read(64 * 1024 * 1024)
+                        if not block:
+                            break
+                        fh.write(block)
             set_video(str(path))
     else:
+        running = [f for f in store.list_folders() if jobs.is_running(f)]
+        for f in running:
+            pr = jobs.read_progress(f)
+            st.info(f"Still processing {f.name} ({pr.get('part', '')}): {pr.get('done_min', 0):.1f} of "
+                    f"{pr.get('total_min', 0):.1f} min. See step 3 for progress.")
         projects = store.list_projects()
         if not projects:
-            st.info("No processed matches yet. Run tools/process_match.py (see step 3) or save a processed segment.")
+            st.info("No processed matches yet. Process a video in step 3 or save a processed segment.")
             return
         pick = st.selectbox("Processed match", projects, format_func=lambda p: p.name, key=K + "proj")
         if st.button("Open", key=K + "open"):
+            open_project(pick)
             pr = store.load(pick)
-            vid = pr.meta.get("video", "")
-            put("kind", "demo" if pr.meta.get("source") == "demo" else "video")
-            put("video", vid if vid and Path(vid).exists() else None)
-            put("duration", float(pr.detections["t"].max()) if len(pr.detections) else 0.0)
-            put("frame_size", tuple(pr.meta.get("frame_size") or (0, 0)))
-            put("points", dict(pr.cal.points))
-            put("spec", pr.cal.spec)
-            put("cal", pr.cal)
-            put("det", pr.detections)
-            put("tracks", None)
-            put("edits", pr.edits)
-            put("events", pr.events if pr.events is not None else ev.empty_events())
-            put("project", str(pr.path))
-            put("name", pr.meta.get("name", pick.name))
-            st.success(f"Opened {pick.name}: {len(pr.detections):,} detections.")
+            nparts = len(jobs.parts(pr.meta))
+            st.success(f"Opened {pick.name}: {len(pr.detections):,} detections"
+                       + (f" from {nparts} parts." if nparts > 1 else "."))
             if ss("kind") == "video" and not ss("video"):
                 st.warning("The original video was not found at its saved path, so frames and clips are not available. "
                            "The report still works.")
@@ -161,6 +184,9 @@ def set_video(path: str) -> None:
         put("cal", None)
         put("det", None)
         put("tracks", None)
+        put("meta", None)
+        put("offset", 0.0)
+        put("onball_fix", None)
     st.caption(f"{info.width} x {info.height} px, {info.fps:.1f} fps, {info.duration_s / 60:.1f} min")
 
 
@@ -319,12 +345,17 @@ def process_step() -> None:
                    "AGPL-3.0, fine for internal club use; a product sold or served to others needs an enterprise "
                    "licence or an Apache-2.0 detector.")
         weights = st.text_input("Custom detector weights (optional)", key=K + "weights").strip() or None
-    if not demo and rng[1] - rng[0] > IN_PAGE_MAX_MIN:
-        st.warning(f"More than {IN_PAGE_MAX_MIN:g} minutes: process it with the command-line tool instead, which can "
-                   "run for hours without the browser. Download calibration.json in step 2, then run:")
-        st.code(f'python tools/process_match.py --video "{ss("video")}" --calibration calibration.json '
-                f'--name "My match" --fps {fps:g} --imgsz {imgsz} --start {rng[0]:g} --end {rng[1]:g}', language="bash")
-        return
+    if not demo:
+        long = rng[1] - rng[0] > IN_PAGE_MAX_MIN
+        mode = st.radio("How to process", ["In the background (any length; keeps running if the browser closes)",
+                                            f"Here, now (up to {IN_PAGE_MAX_MIN:g} minutes)"],
+                        index=0 if long else 1, key=K + "mode", horizontal=True)
+        if mode.startswith("In the background"):
+            background_ui(cal, fps, imgsz, conf, rng, weights)
+            return
+        if long:
+            st.warning(f"More than {IN_PAGE_MAX_MIN:g} minutes: choose background processing.")
+            return
     if st.button("Detect and track players", type="primary", key=K + "run"):
         bar = st.progress(0.0, "Starting...")
         t0 = time.time()
@@ -350,6 +381,9 @@ def process_step() -> None:
         put("tracks", None)
         put("edits", None)
         put("events", ev.empty_events())
+        put("onball_fix", None)
+        put("meta", None)
+        put("offset", 0.0)
         bar.progress(1.0, f"Done in {time.time() - t0:.0f} s: {len(det):,} detections.")
     if ss("det") is not None:
         with st.expander("Save as a match project (to reopen later without processing again)"):
@@ -361,6 +395,83 @@ def process_step() -> None:
                 put("project", str(p))
                 put("name", name)
                 st.success(f"Saved to {p}")
+
+
+def background_ui(cal, fps, imgsz, conf, rng, weights) -> None:
+    """Start a background job for this video, as a new match or as another part of an existing match."""
+    folders = store.list_folders()
+    c = st.columns([3, 2])
+    target = c[0].selectbox("Add to", ["A new match"] + [f.name for f in folders], key=K + "bg_target",
+                            help="Choose an existing match to add this file as another part (second half, next 15 minutes).")
+    if target == "A new match":
+        name = c[0].text_input("Match name", key=K + "bg_name", placeholder="U17 v City 14 Dec")
+    else:
+        name = target
+    part = c[1].text_input("Part label", key=K + "bg_part", placeholder="1st half / 0-15 min",
+                           help="Each file of a match is a part. Parts follow each other on the match clock.")
+    off = c[1].number_input("Match minute where this part starts (optional)", 0.0, 200.0, value=None, step=1.0,
+                            key=K + "bg_off", help="Leave empty to place it straight after the previous part.")
+    st.caption(f"About {(rng[1] - rng[0]) * 60 * fps:,.0f} frames. Rough CPU time: {(rng[1] - rng[0]) * 2:.0f}-"
+               f"{(rng[1] - rng[0]) * 3:.0f} min with yolo11n at 1280 px (much faster with an NVIDIA GPU). Finished "
+               "5-minute chunks are kept, so a stopped run continues where it stopped.")
+    if st.button("Start background processing", type="primary", key=K + "bg_go", disabled=not name):
+        from match_analysis.store import calibration_to_json
+        folder = Path(store.DEFAULT_ROOT) / store.slug(name)
+        if jobs.is_running(folder):
+            st.error("This match is already being processed; wait for it to finish or stop it below.")
+        else:
+            jobs.start_background(ss("video"), calibration_to_json(cal, ss("video"), ss("frame_size")), name, fps, imgsz,
+                                  conf, rng[0], rng[1], part or None, off, weights)
+            put("bg_folder", str(folder))
+            st.rerun()
+    watch = ss("bg_folder") or (str(Path(store.DEFAULT_ROOT) / store.slug(name)) if name else None)
+    if watch and Path(watch).exists() and jobs.read_progress(Path(watch)):
+        job_monitor(watch)
+
+
+@st.fragment(run_every=3)
+def job_monitor(folder: str) -> None:
+    pr = jobs.read_progress(Path(folder))
+    status = pr.get("status", "")
+    total, done = float(pr.get("total_min") or 0), float(pr.get("done_min") or 0)
+    running = jobs.is_running(Path(folder))
+    st.markdown(f"**{Path(folder).name}** {pr.get('part', '')}: {status if running or status != 'running' else 'stopped unexpectedly'}")
+    st.progress(min(done / total, 1.0) if total else 0.0,
+                f"{done:.1f} of {total:.1f} min" + (f", about {pr['eta_s'] / 60:.0f} min left" if pr.get("eta_s") else ""))
+    st.caption(pr.get("message", ""))
+    c = st.columns(3)
+    if running and c[0].button("Stop", key=K + "bg_stop"):
+        jobs.stop(Path(folder))
+    if status == "done" and c[0].button("Open this match", key=K + "bg_open"):
+        open_project(Path(folder))
+        st.rerun(scope="app")
+    if status == "error":
+        log = Path(folder) / "process.log"
+        st.error("Processing failed: " + pr.get("message", ""))
+        if log.exists():
+            st.code(log.read_text(encoding="utf-8", errors="replace")[-2000:])
+
+
+def open_project(path: Path) -> None:
+    pr = store.load(path)
+    vid = pr.meta.get("video", "")
+    put("kind", "demo" if pr.meta.get("source") == "demo" else "video")
+    put("video", vid if vid and Path(vid).exists() else None)
+    put("duration", float(pr.detections["t"].max()) if len(pr.detections) else 0.0)
+    put("frame_size", tuple(pr.meta.get("frame_size") or (0, 0)))
+    put("points", dict(pr.cal.points))
+    put("spec", pr.cal.spec)
+    put("cal", pr.cal)
+    put("det", pr.detections)
+    put("tracks", None)
+    put("report", None)
+    put("edits", pr.edits)
+    put("events", pr.events if pr.events is not None else ev.empty_events())
+    put("onball_fix", pr.onball)
+    put("meta", pr.meta)
+    put("offset", float(jobs.parts(pr.meta)[0]["offset_s"]) if jobs.parts(pr.meta) else 0.0)
+    put("project", str(pr.path))
+    put("name", pr.meta.get("name", path.name))
 
 
 def get_tracks():
@@ -431,11 +542,172 @@ def analysed():
     if ss("report") is None:
         e = ss("edits")
         edits = e[["track_id", "name", "team", "merge_into"]] if e is not None and "name" in e else None
-        put("report", rp.analyse(mt.tracks, ss("cal").spec, edits, ss("events"), ss("team_names", {})))
+        _, balls = split_detections(ss("det"))
+        put("report", rp.analyse(mt.tracks, ss("cal").spec, edits, ss("events"), ss("team_names", {}),
+                                 ball_candidates=balls if len(balls) or "cls" in ss("det") else None,
+                                 onball_override=ss("onball_fix")))
     r = ss("report")
     r.events = ss("events") if ss("events") is not None else ev.empty_events()
-    r.team_names = ss("team_names", {})
+    if r.team_names != ss("team_names", {}):
+        r.team_names = ss("team_names", {})
     return r
+
+
+# ---------- coach summary ----------
+
+def model_note() -> str:
+    m = xm.xg_model()
+    if m is None:
+        return ("xG uses a simple distance-and-angle formula because the fitted model file is missing "
+                "(run tools/fit_expected_models.py). Treat xG as rough.")
+    cv = m["cv_by_match"]
+    return (f"xG model: fitted on {m['n_shots']:,} open-play shots from {m['n_matches']} matches; on matches it had not "
+            f"seen it ranks shots with AUC {cv['auc']:.2f} (StatsBomb's own xG on the same shots: "
+            f"{m['statsbomb_xg_same_shots']['auc']:.2f}). Headers are not recognised on video. {xm.ATTRIBUTION}")
+
+
+def summary_step() -> None:
+    r = analysed()
+    if r is None:
+        st.info("Run detection first (step 3).")
+        return
+    if not r.has_ball:
+        st.warning("No ball data for this match: it was processed before ball detection existed, or the ball was "
+                   "never found. Process the video again (step 3) to get passes, shots, xG and the coach summary. "
+                   "Team shape and running are in step 7.")
+        return
+    q = r.ball_q
+    st.caption(f"Ball seen in {q['seen']:.0%} of analysed moments, filled in for {q['filled']:.0%}, unknown for "
+               f"{q['unknown']:.0%}. {model_note()}")
+    stt = r.stats
+    cols = st.columns(2)
+    for col, team in zip(cols, ("Team A", "Team B")):
+        s_ = stt.loc[team]
+        col.markdown(f"**{r.label(team)}**")
+        a, b, c = col.columns(3)
+        a.metric("Possession", f"{s_['possession_pct']:.0f} %" if s_["possession_pct"] == s_["possession_pct"] else "n/a")
+        b.metric("Shots (on target)", f"{int(s_['shots'])} ({int(s_['shots_on_target'])})")
+        c.metric("xG", f"{s_['xg']:.2f}", help=GLOSSARY["xG (expected goals)"])
+        a.metric("Passes completed", f"{s_['pass_completion_pct']:.0f} %" if s_["passes"] else "n/a")
+        b.metric("Box entries", int(s_["box_entries"]))
+        c.metric("PPDA", f"{s_['ppda']:.1f}" if s_["ppda"] == s_["ppda"] else "n/a", help=GLOSSARY["PPDA"])
+    if ss("kind") == "demo":
+        demo_event_accuracy(r)
+    st.markdown("#### What the match tells us")
+    st.caption("Each point says what was seen, what it means and a training idea. They are rules of thumb on video "
+               "estimates: watch the clips (step 8) before acting on them.")
+    if r.insights is None or r.insights.empty:
+        st.info("Nothing stood out in this clip, or too little was detected. Longer clips give more points.")
+    for i in r.insights.itertuples():
+        with st.container(border=True):
+            team = r.label(i.team) if i.team in ("Team A", "Team B") else i.team
+            st.markdown(f"**{i.title}**  \n<span style='color:#8B949E;font-size:.85rem'>{team} &middot; {i.area} "
+                        f"&middot; confidence {i.confidence}</span>", unsafe_allow_html=True)
+            st.markdown(f"*What we saw:* {i.saw}  \n*What it means:* {i.means}  \n*Try this:* {i.try_this}")
+    with st.expander("What the terms mean"):
+        for k, v in GLOSSARY.items():
+            st.markdown(f"**{k}**: {v}")
+    st.markdown("#### Downloads")
+    d = st.columns(3)
+    d[0].download_button("Match report (HTML, opens on a phone)", rp.build_html(r, ss("name") or "Match report"),
+                         "match_report.html", "text/html", key=K + "dl_html")
+    d[1].download_button("Passes, shots and tackles (CSV)", r.onball_events.to_csv(index=False), "onball_events.csv",
+                         "text/csv", key=K + "dl_ob")
+    d[2].download_button("Players on the ball (CSV)", r.onball.to_csv(index=False), "players_onball.csv", "text/csv",
+                         key=K + "dl_pob")
+
+
+def demo_event_accuracy(r) -> None:
+    """Compare detected passes and shots with the simulated true events."""
+    m = demo_match()
+    te, e = m.true_events, r.onball_events
+    out = {}
+    for kind, tol in (("pass", 0.8), ("shot", 1.5)):
+        T, D = te[te["type"] == kind], e[e["type"] == kind]
+        used = set()
+        for x in T.itertuples():
+            c = D[(np.abs(D["t"] - x.t) <= tol) & ~D.index.isin(used)]
+            if len(c):
+                used.add((np.abs(c["t"] - x.t)).idxmin())
+        out[kind] = (len(T), len(D), len(used))
+    st.markdown("**Demo accuracy of event detection** (against the simulated true events)")
+    c = st.columns(4)
+    for i, (kind, (nt, nd, nh)) in enumerate(out.items()):
+        c[2 * i].metric(f"{kind.capitalize()}es found" if kind == "pass" else "Shots found",
+                        f"{nh / nt:.0%}" if nt else "n/a", help=f"{nh} of {nt} true {kind}s were detected.")
+        c[2 * i + 1].metric("Detections that were real", f"{nh / nd:.0%}" if nd else "n/a",
+                            help=f"{nh} of {nd} detected {kind}s match a true one.")
+    st.caption("Tackles are not scored here: who wins a close duel is hard to see from one camera, and the detected "
+               "tackles are unreliable. Ball recoveries from intercepted passes are more trustworthy.")
+
+
+# ---------- ball, passes and chances ----------
+
+def onball_step() -> None:
+    r = analysed()
+    if r is None:
+        st.info("Run detection first (step 3).")
+        return
+    if not r.has_ball:
+        st.warning("No ball data for this match (see step 5).")
+        return
+    st.markdown(f"<div class='fi-banner'>Passes, shots and tackles are detected from who is nearest the ball. The ball "
+                f"is placed as if on the ground, so crosses and long balls are placed wrongly while in the air, and "
+                f"headers are not recognised. Goals are marked 'goal?' until confirmed below. {model_note()}</div>",
+                unsafe_allow_html=True)
+    st.dataframe(rp.stats_table(r), width="stretch", height=560)
+    st.plotly_chart(rp.fig_xg_timeline(r), width="stretch")
+    st.caption("Shot maps: each team attacking to the right; a bigger marker is a better chance (higher xG); a star is "
+               "a goal or possible goal, a filled circle a save, a cross a block, an open circle off target.")
+    c = st.columns(2)
+    c[0].plotly_chart(rp.fig_shot_map(r, "Team A", 340), width="stretch")
+    c[1].plotly_chart(rp.fig_shot_map(r, "Team B", 340), width="stretch")
+    minp = st.slider("Pass network: minimum passes between two players", 1, 6, 2, key=K + "pn_min",
+                     help="Dots are players at their average position (camera view); a thicker line means more passes.")
+    c = st.columns(2)
+    c[0].plotly_chart(rp.fig_pass_network(r, "Team A", 380, minp), width="stretch")
+    c[1].plotly_chart(rp.fig_pass_network(r, "Team B", 380, minp), width="stretch")
+    st.plotly_chart(rp.fig_xt_players(r), width="stretch")
+    st.caption("Where each team won the ball (filled) and lost it (open), attacking to the right. Winning it high up "
+               "the pitch leads to the best chances; losing it near your own goal gives the opponent its easiest ones.")
+    c = st.columns(2)
+    c[0].plotly_chart(rp.fig_regains(r, "Team A", 340), width="stretch")
+    c[1].plotly_chart(rp.fig_regains(r, "Team B", 340), width="stretch")
+    st.markdown("#### Players on the ball")
+    ob = r.onball.assign(team=r.onball["team"].map(r.label))
+    st.dataframe(ob.drop(columns=["track_id"]), hide_index=True, width="stretch",
+                 column_config={"completion_pct": "Completed %", "xa": "xA", "xt_added": "xT added", "xg": "xG",
+                                "ball_losses": "Lost", "recoveries": "Won"})
+    st.markdown("#### Check and correct the detected events")
+    st.caption("Change an outcome (for example 'goal?' to 'goal' or 'off target'), fix the player, or delete a wrong "
+               "row. xG, xT, xA and all team numbers are recomputed from the corrected list.")
+    e = r.onball_events
+    cols = ["type", "t", "t_end", "track_id", "team", "x", "y", "ex", "ey", "outcome", "to_track", "to_team", "period", "auto"]
+    edited = st.data_editor(
+        e[cols], num_rows="dynamic", key=K + "ob_tbl", width="stretch", hide_index=True, height=320,
+        disabled=["x", "y", "ex", "ey", "period", "auto", "t_end"],
+        column_config={"type": st.column_config.SelectboxColumn("Event", options=["pass", "shot", "tackle", "carry"]),
+                       "outcome": st.column_config.SelectboxColumn(
+                           "Outcome", options=["complete", "intercepted", "out", "goal", "goal?", "saved", "blocked",
+                                               "off target", "penalty", "won", "kept"]),
+                       "t": st.column_config.NumberColumn("Time (s)", format="%.1f"),
+                       "team": st.column_config.SelectboxColumn("Team", options=["Team A", "Team B"])})
+    c = st.columns(2)
+    if c[0].button("Save corrections", type="primary", key=K + "ob_save"):
+        fixed = edited.dropna(subset=["t", "type"]).sort_values("t").reset_index(drop=True)
+        put("onball_fix", fixed)
+        put("report", None)
+        if ss("project"):
+            store.save_edits(Path(ss("project")), ss("edits"), ss("events"), fixed)
+        st.rerun()
+    if ss("onball_fix") is not None and c[1].button("Undo all corrections", key=K + "ob_reset"):
+        put("onball_fix", None)
+        put("report", None)
+        if ss("project"):
+            f = Path(ss("project")) / "onball_events.csv"
+            if f.exists():
+                f.unlink()
+        st.rerun()
 
 
 # ---------- report ----------
@@ -501,8 +773,7 @@ def report_step() -> None:
     st.plotly_chart(rp.fig_heatmap(r, track_ids=[pick], title="Player heatmap", height=360), width="stretch")
     st.markdown("#### Downloads")
     d = st.columns(4)
-    d[0].download_button("Match report (HTML, opens on a phone)", rp.build_html(r, ss("name") or "Match report"),
-                         "match_report.html", "text/html", key=K + "dl_html")
+    d[0].caption("The full match report (HTML) is in step 5.")
     d[1].download_button("Players (CSV)", r.players.to_csv(index=False), "players.csv", "text/csv", key=K + "dl_p")
     shape = pd.concat([s.assign(team=r.label(k)) for k, s in r.shapes.items()], ignore_index=True)
     d[2].download_button("Team shape per second (CSV)", shape.to_csv(index=False), "team_shape.csv", "text/csv",
@@ -541,8 +812,8 @@ def events_step() -> None:
             if ss("project"):
                 store.save_edits(Path(ss("project")), ss("edits"), ss("events"))
             st.rerun()
-    st.caption("Phase 1 does not detect the ball, so passes, shots and goals are tagged here by the coach. "
-               "The suggestions below come from tracking and point to moments worth reviewing.")
+    st.caption("Passes, shots and tackles are detected automatically (step 6). Tag anything else here: set pieces, "
+               "fouls, a good press, a mistake. The lists below point to moments worth reviewing.")
     events = ss("events")
     if len(events):
         edited = st.data_editor(events, num_rows="dynamic", key=K + "ev_tbl", width="stretch", hide_index=True,
@@ -564,6 +835,14 @@ def events_step() -> None:
 
     st.markdown("#### Clip")
     options = [(f"Event {mmss(e.t)} {e.type} ({r.label(e.team)})", e.t, e.type) for e in events.itertuples()]
+    if r.has_ball:
+        ob = r.onball_events
+        for x in ob[ob["type"] == "shot"].itertuples():
+            options.append((f"Shot {mmss(x.t)} {r.names.get(x.track_id, f'#{x.track_id}')} ({r.label(x.team)}), "
+                            f"xG {x.xg:.2f}, {x.outcome}", x.t, f"Shot xG {x.xg:.2f}"))
+        for x in ob[ob["key_pass"]].itertuples():
+            options.append((f"Key pass {mmss(x.t)} {r.names.get(x.track_id, f'#{x.track_id}')} ({r.label(x.team)})",
+                            x.t, "Key pass"))
     options += [(f"Run {mmss(x.t)} {x.name} ({r.label(x.team)})", x.t, "Run") for x in r.runs.itertuples()]
     options += [(f"Moment {mmss(x.t)} {x.moment} ({r.label(x.team)})", x.t, x.moment) for x in r.moments.itertuples()]
     if not options:
@@ -596,8 +875,9 @@ def events_step() -> None:
 
 def main() -> None:
     st.title("Team Match Lab")
-    st.caption("Whole-team analysis from one fixed camera: player tracking, teams by shirt colour, heatmaps, team "
-               "shape, distances, event tagging and clips. Processing runs on this laptop; the report opens on a phone.")
+    st.caption("Whole-team analysis from one fixed camera: player and ball tracking, teams by shirt colour, passes, "
+               "shots, xG, xT, xA, pass networks, pressing, team shape, running, a plain-language coach summary, "
+               "event tagging and clips. Full matches are processed on this laptop; the report opens on a phone.")
     with st.expander("Camera and consent checklist", expanded=False):
         st.markdown(
             "- Camera fixed and high (a stand, a mast of 4-6 m, or a building), on the halfway line, seeing the whole "
@@ -606,8 +886,8 @@ def main() -> None:
             "- Players and parents (for under-18s) have agreed to filming and analysis; keep videos and reports on club "
             "devices and delete them when no longer needed.\n"
             "- See Camera_Recording_Streaming_Guide.xlsx for camera options and angles.")
-    tabs = st.tabs(["1. Source", "2. Calibrate pitch", "3. Detect and track", "4. Teams and players", "5. Report",
-                    "6. Events and clips"])
+    tabs = st.tabs(["1. Source", "2. Calibrate pitch", "3. Detect and track", "4. Teams and players",
+                    "5. Coach summary", "6. Ball, passes and chances", "7. Shape and running", "8. Events and clips"])
     with tabs[0]:
         source_step()
     with tabs[1]:
@@ -617,8 +897,12 @@ def main() -> None:
     with tabs[3]:
         teams_step()
     with tabs[4]:
-        report_step()
+        summary_step()
     with tabs[5]:
+        onball_step()
+    with tabs[6]:
+        report_step()
+    with tabs[7]:
         events_step()
 
 

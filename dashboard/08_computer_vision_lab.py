@@ -78,8 +78,14 @@ def video_lab():
     conf = c[2].slider("Confidence", 0.05, 0.9, CV.confidence, 0.05, key="cv_conf")
     long_side = c[3].select_slider("Resize long side (px)", [480, 640, 960, 1280], CV.resize_long_side, key="cv_resize")
     if rng[1] - rng[0] > CV.max_video_seconds:
-        st.warning(f"Range trimmed to {CV.max_video_seconds} s.")
+        st.warning(f"Range trimmed to {CV.max_video_seconds // 60} minutes. For a whole match use the Team Match Lab page, "
+                   "which processes any length in the background.")
         rng = (rng[0], rng[0] + CV.max_video_seconds)
+    need = (rng[1] - rng[0]) * info.fps / max(int(stride), 1)
+    if need > CV.max_processed_frames:
+        stride = int(np.ceil((rng[1] - rng[0]) * info.fps / CV.max_processed_frames))
+        st.caption(f"Stride raised to {stride} so that at most {CV.max_processed_frames} frames are processed "
+                   f"(about {info.fps / stride:.1f} analysed frames per second).")
 
     if st.button("Run detection and tracking", type="primary", disabled=not s.ultralytics, key="cv_run"):
         from computer_vision.pipeline import CVConfig, process_video

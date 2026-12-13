@@ -42,6 +42,7 @@ class Project:
     detections: pd.DataFrame
     edits: pd.DataFrame | None = None
     events: pd.DataFrame | None = None
+    onball: pd.DataFrame | None = None       # coach-corrected passes, shots and tackles
 
 
 def save(root: Path, name: str, cal: Calibration, detections: pd.DataFrame, meta: dict,
@@ -56,7 +57,10 @@ def save(root: Path, name: str, cal: Calibration, detections: pd.DataFrame, meta
     return p
 
 
-def save_edits(p: Path, edits: pd.DataFrame | None, events: pd.DataFrame | None) -> None:
+def save_edits(p: Path, edits: pd.DataFrame | None, events: pd.DataFrame | None,
+               onball: pd.DataFrame | None = None) -> None:
+    if onball is not None:
+        onball.to_csv(Path(p) / "onball_events.csv", index=False)
     if edits is not None:
         edits.to_csv(Path(p) / "edits.csv", index=False)
     if events is not None:
@@ -70,9 +74,16 @@ def load(p: Path) -> Project:
     det = pd.read_pickle(p / "detections.pkl")
     edits = pd.read_csv(p / "edits.csv") if (p / "edits.csv").exists() else None
     events = pd.read_csv(p / "events.csv").fillna({"note": ""}) if (p / "events.csv").exists() else None
-    return Project(p, cal, meta, det, edits, events)
+    onball = pd.read_csv(p / "onball_events.csv") if (p / "onball_events.csv").exists() else None
+    return Project(p, cal, meta, det, edits, events, onball)
 
 
 def list_projects(root: Path = DEFAULT_ROOT) -> list[Path]:
     root = Path(root)
     return sorted([d for d in root.iterdir() if (d / "detections.pkl").exists()]) if root.exists() else []
+
+
+def list_folders(root: Path = DEFAULT_ROOT) -> list[Path]:
+    """All project folders, including ones still being processed."""
+    root = Path(root)
+    return sorted([d for d in root.iterdir() if d.is_dir()]) if root.exists() else []

@@ -1,7 +1,7 @@
 """Events: coach tags, moments suggested from tracking, and annotated video clips.
 
-Phase 1 does not detect the ball, so it cannot recognise passes, shots or goals by itself. Events are tagged by the
-coach (one click at the right time). The tracking adds "moments to review": high-intensity runs, and the times the
+Passes, shots and tackles are detected from the ball in possession.py. This module holds the coach's own tags (set
+pieces, fouls, anything else, one click at the right time). The tracking adds "moments to review": high-intensity runs, and the times the
 team shape was most stretched or the defensive line highest or deepest. These are prompts for video review, not
 judgements of good or bad play.
 """

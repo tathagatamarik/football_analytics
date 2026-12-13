@@ -34,6 +34,8 @@ class SyntheticMatch:
     spec: PitchSpec
     fps: float
     boxes: list[pd.DataFrame]      # true boxes per frame (pid, x1, y1, x2, y2)
+    ball: pd.DataFrame = None      # t, x, y, carrier (pid or -1), speed
+    true_events: pd.DataFrame = None   # passes, shots, tackles with outcome
 
 
 def _camera(spec: PitchSpec, w: int, h: int) -> Calibration:
@@ -43,28 +45,26 @@ def _camera(spec: PitchSpec, w: int, h: int) -> Calibration:
     return fit(pts, spec)
 
 
-def _simulate(spec: PitchSpec, seconds: float, fps: float, rng: np.random.Generator) -> pd.DataFrame:
+class _Ball:
+    """Ball and possession state for the simulation. The ball is either at a carrier's feet or rolling free."""
+
+    def __init__(self, pos):
+        self.pos, self.vel = np.array(pos, float), np.zeros(2)
+        self.carrier, self.hold, self.kind, self.kicker, self.kick_t, self.kick_xy = None, 0.0, None, None, 0.0, None
+        self.to, self.target = None, None
+        self.dead_until, self.restart = -1.0, None
+
+
+def _simulate(spec: PitchSpec, seconds: float, fps: float, rng: np.random.Generator,
+              sub: int = 5) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Players in two 4-4-2 shapes and a referee. The ball is dribbled, passed, intercepted, tackled, shot, saved and
+    kicked out, and every such action is recorded as a true event. Physics runs `sub` steps per recorded frame.
+
+    Returns (player truth, ball truth, true events)."""
     L, W = spec.length, spec.width
     sx, sy = L / 105.0, W / 68.0
     n = int(seconds * fps)
-    dt = 1.0 / fps
-    # ball: random passes between waypoints, possession switches
-    ball = np.zeros((n, 2))
-    pos = np.array([L / 2, W / 2])
-    target, poss, hold, sp = pos.copy(), 1, 0.0, 10.0
-    for k in range(n):
-        if hold > 0:                                   # ball held / dribbled slowly before the next pass
-            hold -= dt
-            target = pos + rng.normal(0, 0.3, 2)
-            sp = 2.0
-        elif np.linalg.norm(target - pos) < 1.0 or k == 0:
-            poss = poss if rng.random() > 0.2 else -poss
-            target = np.clip(pos + rng.normal([poss * 10, 0], [10, 12]), [3, 3], [L - 3, W - 3])
-            hold, sp = rng.uniform(0.5, 3.0), rng.uniform(8, 14)
-        step = target - pos
-        pos = np.clip(pos + step / max(np.linalg.norm(step), 1e-6) * min(np.linalg.norm(step), sp * dt), [1, 1], [L - 1, W - 1])
-        ball[k] = pos
-    rows = []
+    dt = 1.0 / (fps * sub)
     players = []
     for team, d in (("Team A", 1), ("Team B", -1)):
         for i, (ax, ay) in enumerate(F442):
@@ -74,52 +74,204 @@ def _simulate(spec: PitchSpec, seconds: float, fps: float, rng: np.random.Genera
                             "vel": np.zeros(2), "seed": rng.normal(size=2)})
     players.append({"pid": len(players) + 1, "team": "Other", "role": "referee", "anchor": np.array([L / 2, W / 2]),
                     "d": 0, "pos": np.array([L / 2, W / 2 - 8]), "vel": np.zeros(2), "seed": rng.normal(size=2)})
-    for k in range(n):
+    by_pid = {p["pid"]: p for p in players}
+    field = [p for p in players if p["team"] != "Other"]
+    ball = _Ball((L / 2, W / 2))
+    kickoff = {"Team A": 10, "Team B": 21}          # a central midfielder restarts after a goal
+
+    def give(p, t):
+        ball.carrier, ball.kind, ball.vel = p["pid"], None, np.zeros(2)
+        ball.hold = rng.uniform(0.6, 2.2) if p["role"] != "GK" else rng.uniform(1.5, 3.0)
+
+    events, prow, brow = [], [], []
+
+    def log(kind, t, p, x0, y0, x1, y1, outcome="", to=None):
+        events.append({"type": kind, "t": round(t, 3), "pid": p["pid"], "team": p["team"], "x": x0, "y": y0,
+                       "ex": x1, "ey": y1, "outcome": outcome, "to_pid": to})
+
+    give(by_pid[kickoff["Team A"]], 0.0)
+    ball.pos = by_pid[kickoff["Team A"]]["pos"].copy()
+    bs = ball.pos.copy()                               # ball position as the teams perceive it (2 s lag)
+    att_s = 0.0                                        # who is attacking, smoothed (-1 Team B .. +1 Team A)
+    for k in range(n * sub):
         t = k * dt
-        b = ball[k]
+        b = ball.pos
+        car = by_pid.get(ball.carrier) if ball.carrier else None
+        att_team = car["team"] if car else (by_pid[ball.kicker]["team"] if ball.kicker else "Team A")
+        bs = bs + (b - bs) * min(1.0, dt / 2.0)
+        att_s = att_s + ((1.0 if att_team == "Team A" else -1.0) - att_s) * min(1.0, dt / 3.0)
         for p in players:
             if p["role"] == "referee":
                 tgt = b + np.array([-6, -10])
             else:
-                # block shifts towards the ball: along the pitch about half the ball offset, across about 40 %
-                shift = np.array([(b[0] - L / 2) * (0.3 if p["role"] == "GK" else 0.55), (b[1] - W / 2) * 0.4])
+                # block shifts towards the ball; the team in possession pushes up and spreads
+                mine = att_s if p["team"] == "Team A" else -att_s          # +1 when this team has the ball
+                push = (4.0 * mine if mine > 0 else 3.0 * mine) * p["d"]
+                shift = np.array([(bs[0] - L / 2) * (0.3 if p["role"] == "GK" else 0.55) + (0 if p["role"] == "GK" else push),
+                                  (bs[1] - W / 2) * 0.4])
                 fr = 0.35 + 0.1 * p["seed"]
-                wob = 4.5 * np.array([np.sin(fr[0] * t + p["seed"][0] * 3), np.cos(fr[1] * t + p["seed"][1] * 3)])
-                tgt = p["anchor"] + shift + wob
-                tgt = np.clip(tgt, [6, 2], [L - 6, W - 2])
+                wob = 3.0 * np.array([np.sin(fr[0] * t + p["seed"][0] * 3), np.cos(fr[1] * t + p["seed"][1] * 3)])
+                tgt = np.clip(p["anchor"] + shift + wob, [6, 2], [L - 6, W - 2])
                 if p["role"] == "GK":
                     tgt[1] = W / 2 + (b[1] - W / 2) * 0.15
                     tgt[0] = np.clip(tgt[0], 1, 12) if p["d"] > 0 else np.clip(tgt[0], L - 12, L - 1)
-            # the nearest outfield player of each team presses the ball
-            p["tgt"] = tgt
+            p["tgt"], p["press"] = tgt, False
+        # pressing: the nearest outfield defender closes the carrier down; when the ball is loose, the nearest
+        # player of each team chases it; a pass receiver runs to the ball's path
         for team in ("Team A", "Team B"):
-            out = [p for p in players if p["team"] == team and p["role"] == "outfield"]
-            for q in out:
-                q["press"] = False
+            out = [q for q in players if q["team"] == team and q["role"] == "outfield" and q["pid"] != ball.carrier]
             near = min(out, key=lambda q: np.linalg.norm(q["pos"] - b))
-            near["tgt"] = b + np.array([-near["d"] * 1.0, 0.5])
-            near["press"] = True
-        if k % int(6 * fps) == int(3 * fps):          # every 6 s a player makes a forward run (about 3 s)
-            team = "Team A" if b[0] >= L / 2 else "Team B"
-            cand = [q for q in players if q["team"] == team and q["role"] == "outfield"]
+            if np.linalg.norm(near["pos"] - b) > 18:
+                continue                                   # too far away to press; hold the shape
+            if car is not None and car["team"] != team:
+                near["tgt"], near["press"] = b + np.array([-near["d"] * 1.5, 0.0]), True
+            elif car is None and ball.kind != "pass":      # loose ball: the nearest of each team goes for it
+                near["tgt"], near["press"] = b + ball.vel * 0.4, True
+        if car is not None:
+            car["tgt"] = car["pos"] + np.array([car["d"] * 8.0, (W / 2 - car["pos"][1]) * 0.1])
+            car["press"] = False
+        elif ball.kind == "pass" and ball.to in by_pid:
+            r = by_pid[ball.to]
+            r["tgt"], r["press"] = ball.target, True
+        if k % int(6 * fps * sub) == int(3 * fps * sub):      # every 6 s a player makes a forward run (about 3 s)
+            cand = [q for q in players if q["team"] == att_team and q["role"] == "outfield" and q["pid"] != ball.carrier]
             runner = cand[int(rng.integers(len(cand)))]
             runner["run_until"] = t + 3.0
             runner["run_to"] = np.clip(runner["pos"] + np.array([runner["d"] * 24, rng.normal(0, 6)]), [2, 2], [L - 2, W - 2])
         for p in players:
-            if p.get("run_until", -1) > t:
+            if p.get("run_until", -1) > t and p["pid"] != ball.carrier:
                 p["tgt"], p["press"] = p["run_to"], True
         for p in players:
             to = p["tgt"] - p["pos"]
-            want = to * (3.0 if p.get("run_until", -1) > t else 1.0)
-            vmax = {"GK": 5.0, "referee": 6.0}.get(p["role"], 8.0) if p.get("press") else {"GK": 4.0, "referee": 5.0}.get(p["role"], 6.5)
+            want = to * (2.0 if p.get("press") else 0.8)
+            vmax = {"GK": 5.0, "referee": 6.0}.get(p["role"], 7.5) if p.get("press") else {"GK": 4.0, "referee": 5.0}.get(p["role"], 6.0)
+            if p["pid"] == ball.carrier:
+                vmax = 5.0
             sp = np.linalg.norm(want)
             if sp > vmax:
                 want = want * vmax / sp
-            p["vel"] = p["vel"] + np.clip(want - p["vel"], -4.0 * dt, 4.0 * dt) * 1.0   # max acceleration 4 m/s2
+            p["vel"] = p["vel"] + np.clip(want - p["vel"], -4.0 * dt, 4.0 * dt)
             p["pos"] = np.clip(p["pos"] + p["vel"] * dt, [0.3, 0.3], [L - 0.3, W - 0.3])
-            rows.append({"t": round(t, 4), "pid": p["pid"], "team": p["team"], "role": p["role"],
-                         "x": float(p["pos"][0]), "y": float(p["pos"][1])})
-    return pd.DataFrame(rows)
+
+        # ---- ball ----
+        if ball.dead_until > t:
+            pass                                       # ball out of play; the restart comes after the pause
+        elif ball.restart is not None:
+            who, where = ball.restart
+            who["pos"] = where.copy()
+            ball.pos = where.copy()
+            give(who, t)
+            ball.hold = 1.0
+            ball.restart = None
+        elif car is not None:
+            ball.pos = car["pos"] + np.array([car["d"] * 0.5, 0.0])
+            ball.hold -= dt
+            opp = [q for q in field if q["team"] != car["team"]]
+            tackler = min(opp, key=lambda q: np.linalg.norm(q["pos"] - car["pos"]))
+            if np.linalg.norm(tackler["pos"] - car["pos"]) < 1.8 and rng.random() < 0.25 * dt:
+                log("tackle", t, tackler, *tackler["pos"], *tackler["pos"], "won", to=car["pid"])
+                give(tackler, t)
+                ball.hold = rng.uniform(0.4, 1.2)
+            elif ball.hold <= 0:
+                gx = L if car["d"] > 0 else 0.0
+                dist_goal = np.hypot(gx - car["pos"][0], W / 2 - car["pos"][1])
+                if car["role"] != "GK" and dist_goal < 30 and rng.random() < 0.6:
+                    aim = np.array([gx + car["d"] * 1.0, W / 2 + rng.normal(0, 3.5)])
+                    v = aim - ball.pos
+                    ball.vel = v / np.linalg.norm(v) * rng.uniform(18, 26)
+                    ball.kind, ball.kicker, ball.carrier, ball.kick_t, ball.kick_xy = "shot", car["pid"], None, t, ball.pos.copy()
+                    ball.to = None
+                else:
+                    mates = [q for q in field if q["team"] == car["team"] and q["pid"] != car["pid"]]
+                    dd = np.array([np.linalg.norm(q["pos"] - car["pos"]) for q in mates])
+                    fwd = np.array([(q["pos"][0] - car["pos"][0]) * car["d"] for q in mates])
+                    w = np.where((dd > 5) & (dd < 35), np.exp(0.06 * fwd), 0.0)
+                    w = w * np.array([0.15 if q["role"] == "GK" else 1.0 for q in mates])
+                    if w.sum() == 0:
+                        ball.hold = 0.5
+                    else:
+                        r = mates[int(rng.choice(len(mates), p=w / w.sum()))]
+                        spd = rng.uniform(11, 17)
+                        lead = r["pos"] + r["vel"] * (np.linalg.norm(r["pos"] - ball.pos) / spd)
+                        target = np.clip(lead + rng.normal(0, 1.5, 2), [0.5, 0.5], [L - 0.5, W - 0.5])
+                        v = target - ball.pos
+                        ball.vel = v / max(np.linalg.norm(v), 1e-6) * spd
+                        ball.kind, ball.kicker, ball.carrier, ball.kick_t, ball.kick_xy = "pass", car["pid"], None, t, ball.pos.copy()
+                        ball.to, ball.target = r["pid"], target
+        else:
+            ball.pos = ball.pos + ball.vel * dt
+            ball.vel = ball.vel * (1 - 0.35 * dt)                     # rolling resistance
+            kicker = by_pid.get(ball.kicker)
+            gx_goal = None
+            if kicker is not None and ball.kind == "shot":
+                gx_goal = L if kicker["d"] > 0 else 0.0
+            # someone gets to the ball (the kicker only after 0.5 s); goalkeepers reach further for a shot
+            claim = None
+            for q in field:
+                if q["pid"] == ball.kicker and t - ball.kick_t < 0.5:
+                    continue
+                spd_b = np.linalg.norm(ball.vel)
+                if q["role"] == "GK" and ball.kind == "shot":
+                    reach, vmax_ctrl = 1.6, 30.0
+                elif ball.kind == "pass" and q["pid"] == ball.to:
+                    reach, vmax_ctrl = 1.5, 20.0               # the intended receiver is ready for it
+                elif ball.kind == "pass":
+                    reach, vmax_ctrl = 1.0, 13.0               # an opponent cuts out only a slow or close pass
+                else:
+                    reach, vmax_ctrl = 1.0, 16.0
+                if np.linalg.norm(q["pos"] - ball.pos) < reach and spd_b < vmax_ctrl:
+                    if claim is None or np.linalg.norm(q["pos"] - ball.pos) < np.linalg.norm(claim["pos"] - ball.pos):
+                        claim = q
+            out = not (0 <= ball.pos[0] <= L and 0 <= ball.pos[1] <= W)
+            if claim is not None:
+                if kicker is not None and ball.kind == "pass":
+                    log("pass", ball.kick_t, kicker, *ball.kick_xy, *ball.pos,
+                        "complete" if claim["team"] == kicker["team"] else "intercepted", to=claim["pid"])
+                elif kicker is not None and ball.kind == "shot":
+                    log("shot", ball.kick_t, kicker, *ball.kick_xy, *ball.pos,
+                        "saved" if claim["role"] == "GK" else "blocked", to=claim["pid"])
+                elif kicker is not None and ball.kind == "loose":
+                    pass
+                give(claim, t)
+            elif out:
+                if kicker is not None and ball.kind == "shot":
+                    goal = abs(ball.pos[1] - W / 2) < 3.66 and (ball.pos[0] < 0 or ball.pos[0] > L)
+                    log("shot", ball.kick_t, kicker, *ball.kick_xy, *np.clip(ball.pos, [0, 0], [L, W]), "goal" if goal else "off target")
+                    ball.pos = np.clip(ball.pos, [0, 0], [L, W])
+                    ball.vel, ball.kind, ball.kicker = np.zeros(2), None, None
+                    if goal:
+                        conceding = "Team B" if kicker["team"] == "Team A" else "Team A"
+                        ball.restart = (by_pid[kickoff[conceding]], np.array([L / 2, W / 2]))
+                        ball.dead_until = t + 8.0
+                    else:
+                        gk = [q for q in field if q["role"] == "GK" and q["team"] != kicker["team"]][0]
+                        ball.restart = (gk, np.array([5.5 if gk["d"] > 0 else L - 5.5, W / 2]))
+                        ball.dead_until = t + 5.0
+                else:
+                    if kicker is not None and ball.kind == "pass":
+                        log("pass", ball.kick_t, kicker, *ball.kick_xy, *np.clip(ball.pos, [0, 0], [L, W]), "out")
+                    last = kicker["team"] if kicker is not None else "Team A"
+                    opp = [q for q in field if q["team"] != last and q["role"] == "outfield"]
+                    edge = np.clip(ball.pos, [1, 0.5], [L - 1, W - 0.5])
+                    thrower = min(opp, key=lambda q: np.linalg.norm(q["pos"] - edge))
+                    ball.pos = np.clip(ball.pos, [0, 0], [L, W])
+                    ball.vel, ball.kind, ball.kicker = np.zeros(2), None, None
+                    ball.restart = (thrower, edge)
+                    ball.dead_until = t + 4.0
+            elif np.linalg.norm(ball.vel) < 2.0 and ball.kind in ("pass", "shot"):
+                if kicker is not None:
+                    log(ball.kind, ball.kick_t, kicker, *ball.kick_xy, *ball.pos,
+                        "loose" if ball.kind == "pass" else "off target")
+                ball.kind = "loose"
+        if k % sub == 0:
+            tr = round(k * dt, 4)
+            for p in players:
+                prow.append({"t": tr, "pid": p["pid"], "team": p["team"], "role": p["role"],
+                             "x": float(p["pos"][0]), "y": float(p["pos"][1])})
+            brow.append({"t": tr, "x": float(np.clip(ball.pos[0], 0, L)), "y": float(np.clip(ball.pos[1], 0, W)),
+                         "carrier": int(ball.carrier) if ball.carrier else -1, "speed": float(np.linalg.norm(ball.vel))})
+    ev = pd.DataFrame(events, columns=["type", "t", "pid", "team", "x", "y", "ex", "ey", "outcome", "to_pid"])
+    return pd.DataFrame(prow), pd.DataFrame(brow), ev
 
 
 def _grass(w: int, h: int, cal: Calibration, rng: np.random.Generator) -> np.ndarray:
@@ -163,11 +315,12 @@ def _draw_player(img, box, shirt, rng):
 
 def make_match(seconds: float = 60.0, fps: float = 5.0, size=(1280, 720), seed: int = 7,
                spec: PitchSpec | None = None) -> SyntheticMatch:
+    import cv2
     spec = spec or PitchSpec()
     rng = np.random.default_rng(seed)
     w, h = size
     cal = _camera(spec, w, h)
-    truth = _simulate(spec, seconds, fps, rng)
+    truth, ball, true_events = _simulate(spec, seconds, fps, rng)
     base = _grass(w, h, cal, rng)
     frames, boxes = [], []
     times = np.sort(truth["t"].unique())
@@ -182,6 +335,11 @@ def make_match(seconds: float = 60.0, fps: float = 5.0, size=(1280, 720), seed: 
             team, role = r["team"], roles.loc[r["pid"], "role"]
             shirt = GK_COLOURS[team] if role == "GK" else COLOURS[team]
             _draw_player(img, (r["x1"], r["y1"], r["x2"], r["y2"]), shirt, rng)
+        bt = ball[np.isclose(ball["t"], t)]
+        if len(bt):
+            u, v = cal.to_image([[bt["x"].iloc[0], bt["y"].iloc[0]]])[0]
+            rad = max(2, int(round(abs(_box(cal, bt["x"].iloc[0], bt["y"].iloc[0])[3] - _box(cal, bt["x"].iloc[0], bt["y"].iloc[0])[1]) * 0.07)))
+            cv2.circle(img, (int(u), int(v - rad)), rad, (250, 250, 250), -1, cv2.LINE_AA)
         frames.append(img)
         boxes.append(f[["pid", "x1", "y1", "x2", "y2"]].reset_index(drop=True))
     # marked landmarks: true pixels plus a click error of about 2 px
@@ -189,7 +347,7 @@ def make_match(seconds: float = 60.0, fps: float = 5.0, size=(1280, 720), seed: 
     names = ["Corner: near-left", "Corner: near-right", "Corner: far-right", "Corner: far-left",
              "Halfway line: near touchline", "Halfway line: far touchline"]
     marked = {n: tuple((cal.to_image([lm[n]])[0] + rng.normal(0, 2, 2)).round(1)) for n in names}
-    return SyntheticMatch(frames, times, truth, cal, marked, spec, fps, boxes)
+    return SyntheticMatch(frames, times, truth, cal, marked, spec, fps, boxes, ball, true_events)
 
 
 class _Boxes:
@@ -209,7 +367,11 @@ class SyntheticDetector:
     jitter: box noise as a share of box height. Overlapping players are sometimes merged into one box."""
 
     def __init__(self, match: SyntheticMatch, miss: float = 0.08, false_rate: float = 0.3, jitter: float = 0.06,
-                 merge_iou: float = 0.3, seed: int = 1):
+                 merge_iou: float = 0.3, seed: int = 1, ball_miss: float = 0.3, ball_miss_feet: float = 0.55,
+                 ball_false: float = 0.05):
+        """ball_miss: chance the ball is missed when rolling free; ball_miss_feet: when a player has it (often hidden
+        by legs); ball_false: false ball detections per frame. Set ball_miss=1 for no ball detections."""
+        self.ball_miss, self.ball_miss_feet, self.ball_false = ball_miss, ball_miss_feet, ball_false
         self.m, self.k = match, 0
         self.miss, self.false_rate, self.jitter, self.merge_iou = miss, false_rate, jitter, merge_iou
         self.rng = np.random.default_rng(seed)
@@ -243,7 +405,28 @@ class SyntheticDetector:
                 fp.append(_box(self.m.cal_true, x, y))
             xy = np.vstack([xy, np.array(fp)])
             cf = np.concatenate([cf, self.rng.uniform(0.2, 0.4, nf)])
-        return [_Result(_Boxes(xy, cf, np.zeros(len(xy), int)))]
+        cls = np.zeros(len(xy), int)
+        if self.ball_miss < 1 and self.m.ball is not None:
+            bt = self.m.ball.iloc[min(self.k - 1, len(self.m.ball) - 1)]
+            at_feet = bt["carrier"] > 0
+            if self.rng.random() > (self.ball_miss_feet if at_feet else self.ball_miss):
+                bx = self._ball_box(bt["x"], bt["y"])
+                xy = np.vstack([xy, bx[None]])
+                cf = np.append(cf, self.rng.uniform(0.25, 0.7))
+                cls = np.append(cls, 32)
+            if self.rng.random() < self.ball_false:        # a white sock, a line marking or a cone
+                x, y = self.rng.uniform(0, self.m.spec.length), self.rng.uniform(0, self.m.spec.width)
+                xy = np.vstack([xy, self._ball_box(x, y)[None]])
+                cf = np.append(cf, self.rng.uniform(0.2, 0.4))
+                cls = np.append(cls, 32)
+        return [_Result(_Boxes(xy, cf, cls))]
+
+    def _ball_box(self, x, y):
+        u, v = self.m.cal_true.to_image([[x, y]])[0]
+        b = _box(self.m.cal_true, x, y)
+        r = max(2.0, abs(b[3] - b[1]) * 0.07)
+        j = self.rng.normal(0, 1.0, 2)
+        return np.array([u - r + j[0], v - 2 * r + j[1], u + r + j[0], v + j[1]])
 
 
 def evaluate(tracks: pd.DataFrame, truth: pd.DataFrame, max_dist_m: float = 3.0) -> dict:

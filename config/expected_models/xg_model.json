@@ -1,0 +1,101 @@
+{
+ "features": [
+  "log(1+distance)",
+  "angle",
+  "distance",
+  "opponents in triangle (max 4)",
+  "nearest opponent (m, max 10)",
+  "angle x opponents in triangle"
+ ],
+ "mean": [
+  2.8547463354705807,
+  0.4134146107442372,
+  17.717728737354534,
+  0.7960651886653942,
+  2.5451982178602925,
+  0.3196607022712789
+ ],
+ "scale": [
+  0.40876122240144186,
+  0.24510743169125598,
+  6.807510250572176,
+  0.913586461751209,
+  1.5220669522547607,
+  0.44229315161881094
+ ],
+ "coef": [
+  1.6107430051005869,
+  0.8471268003794054,
+  -2.155200462552387,
+  -0.3318870972133611,
+  0.3372392395267414,
+  -0.10045830416599232
+ ],
+ "intercept": -2.8165417692977797,
+ "penalty_xg": 0.723,
+ "n_shots": 13622,
+ "n_goals": 1263,
+ "n_matches": 685,
+ "n_penalties": 336,
+ "cv_by_match": {
+  "log_loss": 0.2543,
+  "brier": 0.0716,
+  "auc": 0.7946,
+  "mean_pred": 0.0927,
+  "goal_rate": 0.0927
+ },
+ "statsbomb_xg_same_shots": {
+  "log_loss": 0.2427,
+  "brier": 0.0678,
+  "auc": 0.8126,
+  "mean_pred": 0.0927,
+  "goal_rate": 0.0927
+ },
+ "calibration": [
+  {
+   "band": "(0.0, 0.05]",
+   "shots": 6218,
+   "mean_xg": 0.026,
+   "goal_rate": 0.026
+  },
+  {
+   "band": "(0.05, 0.1]",
+   "shots": 3538,
+   "mean_xg": 0.071,
+   "goal_rate": 0.062
+  },
+  {
+   "band": "(0.1, 0.2]",
+   "shots": 2396,
+   "mean_xg": 0.14,
+   "goal_rate": 0.156
+  },
+  {
+   "band": "(0.2, 0.3]",
+   "shots": 752,
+   "mean_xg": 0.241,
+   "goal_rate": 0.245
+  },
+  {
+   "band": "(0.3, 0.5]",
+   "shots": 503,
+   "mean_xg": 0.383,
+   "goal_rate": 0.372
+  },
+  {
+   "band": "(0.5, 1.0]",
+   "shots": 215,
+   "mean_xg": 0.652,
+   "goal_rate": 0.633
+  }
+ ],
+ "training": "open-play foot shots with a freeze frame; headers, free kicks, corners and penalties excluded",
+ "competitions": [
+  "FA Women's Super League",
+  "FIFA World Cup",
+  "Premier League",
+  "UEFA Euro"
+ ],
+ "fitted": "2026-12-13",
+ "source": "Models fitted on StatsBomb open data (github.com/statsbomb/open-data)."
+}

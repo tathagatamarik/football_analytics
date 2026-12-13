@@ -25,7 +25,7 @@ from video_biomech.render import draw_skeleton
 from visualizations.theme import style
 
 FPS_DEMO = 30.0
-MAX_CLIP_S = 15.0
+MAX_CLIP_S = 60.0          # one movement per clip; whole matches go to the match pages
 COLORS = {"within": "#3FB8AF", "below": "#E69F00", "above": "#E69F00", "info": "#56B4E9", "not measured": "#8B949E"}
 WORDS = {"within": "In band", "below": "Below band", "above": "Above band", "info": "Report only",
          "not measured": "Not measured"}
@@ -46,6 +46,19 @@ def _pose_from_video(data: bytes, suffix: str, start_s: float, end_s: float):
     res = pmod.extract_from_video(path, _pose_model(), start_s, end_s, stride=1, long_side=640,
                                   max_frames=int(MAX_CLIP_S * 60))
     return res, str(path)
+
+
+def _duration(up) -> float:
+    """Length in seconds of an uploaded video (written once to a temporary file)."""
+    import cv2
+    data = up.getvalue()
+    path = Path(tempfile.gettempdir()) / f"vb_{hashlib.sha1(data).hexdigest()[:12]}{Path(up.name).suffix.lower() or '.mp4'}"
+    if not path.exists():
+        path.write_bytes(data)
+    cap = cv2.VideoCapture(str(path))
+    fps, n = cap.get(cv2.CAP_PROP_FPS) or 30.0, cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+    cap.release()
+    return float(n / fps) if n > 0 else 60.0
 
 
 def finding_card(f) -> None:
@@ -110,15 +123,19 @@ def main() -> None:
 
     video_path = None
     if src == "Upload a video":
-        up = st.file_uploader("Video (mp4 / mov / avi). Clips are analysed for at most 15 s.",
+        up = st.file_uploader("Video (mp4 / mov / avi), any length; up to 60 s of it is analysed.",
                               type=["mp4", "mov", "avi", "m4v"], key="vb_up")
         if up is None:
             st.caption("On the Android app this opens the phone gallery or camera.")
             state.provenance("video_derived", note="Pose: YOLO pose (17 keypoints), 2D, single camera.")
             return
-        t0, t1 = st.slider("Part of the clip to analyse (s)", 0.0, 60.0, (0.0, 8.0), 0.5, key="vb_trim")
+        dur = _duration(up)
+        st.caption(f"Video length {dur:.0f} s. Pick the part with the movement (up to {MAX_CLIP_S:.0f} s). One "
+                   "movement is analysed per clip; for a whole match use the match analysis page.")
+        t0, t1 = st.slider("Part of the clip to analyse (s)", 0.0, max(dur, 1.0), (0.0, min(dur, 8.0)), 0.5, key="vb_trim")
         if t1 - t0 > MAX_CLIP_S:
             t1 = t0 + MAX_CLIP_S
+            st.caption(f"Trimmed to {t0:.1f}-{t1:.1f} s.")
         sig = f"{hashlib.sha1(up.getvalue()).hexdigest()}|{t0}|{t1}"
         clicked = st.button("Analyse video", type="primary", key="vb_go")
         if not clicked and st.session_state.get("vb_done") != sig:
