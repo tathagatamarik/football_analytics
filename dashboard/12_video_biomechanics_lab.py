@@ -18,6 +18,7 @@ from core import state
 from video_biomech import analysis as sport
 from video_biomech import kinematics as kmod
 from video_biomech import pose as pmod
+from video_biomech import stream as smod
 from video_biomech.demo_motion import as_result
 from video_biomech.findings import VIDEO_DISCLAIMER, confidence_label, overall_score, to_frame
 from video_biomech.render import draw_skeleton
@@ -28,7 +29,8 @@ MAX_CLIP_S = 15.0
 COLORS = {"within": "#3FB8AF", "below": "#E69F00", "above": "#E69F00", "info": "#56B4E9", "not measured": "#8B949E"}
 WORDS = {"within": "In band", "below": "Below band", "above": "Above band", "info": "Report only",
          "not measured": "Not measured"}
-SOURCES = ["Demo: good technique (simulated)", "Demo: needs work (simulated)", "Upload a video"]
+SOURCES = ["Demo: good technique (simulated)", "Demo: needs work (simulated)", "Upload a video",
+           "Live camera stream (RTSP / HTTP URL)"]
 
 
 @st.cache_resource(show_spinner="Loading pose model (first run downloads about 6 MB)...")
@@ -130,6 +132,37 @@ def main() -> None:
             st.error(f"The video could not be processed: {exc}")
             return
         st.session_state["vb_done"] = sig  # keep results on screen when other widgets change
+        kinds = ("video_derived", "algorithmic_estimate")
+    elif src.startswith("Live camera stream"):
+        st.caption("IP camera: rtsp://USER:PASS@CAMERA-IP:554/stream1. Action camera (GoPro / DJI): live-stream RTMP to "
+                   "MediaMTX on a laptop, then use rtsp://LAPTOP-IP:8554/live. Old phone: the RTSP address its IP-camera "
+                   "app shows. The server running this app must be on the same network as the camera.")
+        url = st.text_input("Stream URL", key="vb_url",
+                            placeholder="rtsp://192.168.1.20:554/stream1")
+        s1, s2 = st.columns(2)
+        secs = s1.slider("Seconds to capture", 2.0, MAX_CLIP_S, 6.0, 0.5, key="vb_secs")
+        tcp = s2.checkbox("RTSP over TCP", True, key="vb_tcp")
+        if st.button("Capture and analyse", type="primary", key="vb_cap"):
+            try:
+                with st.spinner(f"Capturing {secs:.1f} s from the stream..."):
+                    path, _, n = smod.capture_clip(url, secs, tcp=tcp)
+                st.session_state["vb_stream_clip"] = str(path)
+                st.caption(f"Captured {n} frames.")
+            except smod.StreamUnavailable as exc:
+                st.error(str(exc))
+                return
+        clip = st.session_state.get("vb_stream_clip")
+        if not clip or not Path(clip).exists():
+            state.provenance("video_derived", note="Pose: YOLO pose (17 keypoints), 2D, single camera.")
+            return
+        try:
+            res, video_path = _pose_from_video(Path(clip).read_bytes(), ".mp4", 0.0, MAX_CLIP_S)
+        except pmod.PoseUnavailable as exc:
+            st.error(f"The pose model could not be loaded: {exc}. The demo sources still work.")
+            return
+        except Exception as exc:
+            st.error(f"The captured clip could not be processed: {exc}")
+            return
         kinds = ("video_derived", "algorithmic_estimate")
     else:
         quality = "good" if src.startswith("Demo: good") else "needs_work"

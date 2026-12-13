@@ -48,3 +48,9 @@ Limits:
 - All angles are 2D estimates from one camera. Camera position changes them, and each movement page says where to stand.
 - Reference bands are approximate coaching ranges. Edit them per squad in `video_biomech/analysis.py`.
 - Results are coaching prompts, not a medical assessment.
+
+## Update 13 Dec 2026: native on-device app (recommended)
+
+A separate native Android project (`sports_cv_app`, Football and Tennis flavours) now runs the analysis on the phone with MediaPipe pose. It needs no server and no internet. Upload, live phone camera and RTSP / HLS camera feeds are supported. Its movement rules are ported from `video_biomech/analysis.py` and cross-checked against this app's simulated athletes. The WebView shell above remains an option for showing the full dashboard.
+
+The Video Biomechanics Lab in this web app also gained a "Live camera stream (RTSP / HTTP URL)" source (`video_biomech/stream.py`). It captures a few seconds from the feed and analyses them like an upload. The server must be on the same network as the camera.
