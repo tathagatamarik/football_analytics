@@ -364,8 +364,9 @@ def process_step() -> None:
             if demo:
                 from match_analysis.synthetic import SyntheticDetector
                 m = demo_match()
-                frames = [(i, float(t), m.frames[i]) for i, t in enumerate(m.times) if cfg.start_s <= t <= cfg.end_s]
-                det = detect_frames(frames, SyntheticDetector(m), cal, cfg, len(frames), lambda f, s: bar.progress(f, s))
+                keep = [i for i, t in enumerate(m.times) if cfg.start_s <= t <= cfg.end_s]
+                frames = ((i, float(m.times[i]), m.frames[i]) for i in keep)    # one frame in memory at a time
+                det = detect_frames(frames, SyntheticDetector(m), cal, cfg, len(keep), lambda f, s: bar.progress(f, s))
             else:
                 from computer_vision.model_loader import CVUnavailable, load_model
                 try:

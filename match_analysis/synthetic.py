@@ -24,9 +24,36 @@ COLOURS = {"Team A": (40, 40, 220), "Team B": (235, 235, 235), "Other": (20, 20,
 GK_COLOURS = {"Team A": (0, 200, 255), "Team B": (200, 120, 30)}                              # orange, blue
 
 
+class RenderedFrames:
+    """Demo frames drawn when they are read instead of being stored: the 3-minute demo would otherwise hold 2.5 GB
+    of raw frames, more than small hosts such as Streamlit Community Cloud (about 1 GB) allow. Each frame uses its
+    own fixed random seed, so a frame looks the same every time it is read. Behaves like a read-only list of BGR
+    images."""
+
+    def __init__(self, n: int, render):
+        self._n = n
+        self._render = render
+
+    def __len__(self) -> int:
+        return self._n
+
+    def __getitem__(self, i):
+        if isinstance(i, slice):
+            return [self[k] for k in range(*i.indices(self._n))]
+        if i < 0:
+            i += self._n
+        if not 0 <= i < self._n:
+            raise IndexError(i)
+        return self._render(i)
+
+    def __iter__(self):
+        for k in range(self._n):
+            yield self._render(k)
+
+
 @dataclass
 class SyntheticMatch:
-    frames: list[np.ndarray]
+    frames: RenderedFrames
     times: np.ndarray
     truth: pd.DataFrame            # t, pid, team, x, y, role
     cal_true: Calibration          # exact calibration
@@ -322,26 +349,35 @@ def make_match(seconds: float = 60.0, fps: float = 5.0, size=(1280, 720), seed: 
     cal = _camera(spec, w, h)
     truth, ball, true_events = _simulate(spec, seconds, fps, rng)
     base = _grass(w, h, cal, rng)
-    frames, boxes = [], []
     times = np.sort(truth["t"].unique())
     roles = truth.drop_duplicates("pid").set_index("pid")
+    boxes = []
     for t in times:
         f = truth[truth["t"] == t].copy()
         bx = np.array([_box(cal, x, y) for x, y in f[["x", "y"]].to_numpy()])
         f["x1"], f["y1"], f["x2"], f["y2"] = bx.T
         f = f.sort_values("y2")                        # far players first, near players drawn on top
+        boxes.append(f[["pid", "x1", "y1", "x2", "y2", "team"]].reset_index(drop=True))
+    ball_at = {round(float(t), 6): (float(x), float(y)) for t, x, y in ball[["t", "x", "y"]].to_numpy()}
+
+    def render(i: int) -> np.ndarray:
+        frng = np.random.default_rng([seed, i])        # fixed per frame: the same frame always looks the same
         img = base.copy()
-        for _, r in f.iterrows():
-            team, role = r["team"], roles.loc[r["pid"], "role"]
-            shirt = GK_COLOURS[team] if role == "GK" else COLOURS[team]
-            _draw_player(img, (r["x1"], r["y1"], r["x2"], r["y2"]), shirt, rng)
-        bt = ball[np.isclose(ball["t"], t)]
-        if len(bt):
-            u, v = cal.to_image([[bt["x"].iloc[0], bt["y"].iloc[0]]])[0]
-            rad = max(2, int(round(abs(_box(cal, bt["x"].iloc[0], bt["y"].iloc[0])[3] - _box(cal, bt["x"].iloc[0], bt["y"].iloc[0])[1]) * 0.07)))
+        for r in draw[i].itertuples():
+            role = roles.loc[r.pid, "role"]
+            shirt = GK_COLOURS[r.team] if role == "GK" else COLOURS[r.team]
+            _draw_player(img, (r.x1, r.y1, r.x2, r.y2), shirt, frng)
+        xy = ball_at.get(round(float(times[i]), 6))
+        if xy is not None:
+            u, v = cal.to_image([list(xy)])[0]
+            bb = _box(cal, *xy)
+            rad = max(2, int(round(abs(bb[3] - bb[1]) * 0.07)))
             cv2.circle(img, (int(u), int(v - rad)), rad, (250, 250, 250), -1, cv2.LINE_AA)
-        frames.append(img)
-        boxes.append(f[["pid", "x1", "y1", "x2", "y2"]].reset_index(drop=True))
+        return img
+
+    frames = RenderedFrames(len(times), render)
+    draw = boxes
+    boxes = [b.drop(columns="team") for b in draw]
     # marked landmarks: true pixels plus a click error of about 2 px
     lm = landmarks(spec)
     names = ["Corner: near-left", "Corner: near-right", "Corner: far-right", "Corner: far-left",
