@@ -15,6 +15,8 @@ A Streamlit application that shows how a club could combine wearable GNSS / IMU 
 - **Recommendations** – traceable rule-based recommendations grouped by category.
 - **Reports** – player and team reports (PDF + CSV) with separate *Observed*, *Algorithmic* and *Interpretation* sections.
 - **Data & Simulation Control** – scenario, seed, duration, targets, thresholds, validation, dataset browser, export.
+- **Video Biomechanics Lab** – upload a phone clip (kick, sprint and drop landing) or run a simulated demo; 2D pose, joint angles, key frames, metrics against coaching reference bands, cues and drills. Needs no sensors; the Android app opens this page (docs/MOBILE_APK_OPTIONS.md).
+- **Sensor Hub** – one slot per prototype sensor with a placeholder connection (real wire format and parser on synthetic packets) and a device mode; shows raw records and the app tables they map to (docs/SENSOR_INTEGRATION_FLOW.md).
 
 Methods are documented in [docs/METHODOLOGY.md](docs/METHODOLOGY.md), design in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), choices in [docs/DECISIONS.md](docs/DECISIONS.md) and the path to real devices in [docs/HARDWARE_INTEGRATION.md](docs/HARDWARE_INTEGRATION.md).
 

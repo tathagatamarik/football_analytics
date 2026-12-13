@@ -1,0 +1,31 @@
+# Builds the Android Video Lab APK (a WebView shell around the hosted Streamlit page).
+# Run it from the Actions tab ("Run workflow") and paste your Streamlit app URL; download the APK from the run's
+# artifacts. No Android Studio needed on your machine. The debug APK is for sideloading on test phones only.
+name: Android Video Lab APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_url:
+        description: "Page to open, e.g. https://<your-app>.streamlit.app/?mode=mobile"
+        required: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Build debug APK
+        run: gradle -p mobile/android assembleDebug -PappUrl="${{ inputs.app_url }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-lab-apk
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk

@@ -256,3 +256,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Android shell build outputs
+.gradle/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks

@@ -16,7 +16,9 @@ if str(ROOT) not in sys.path:
 import visualizations.theme  # noqa: E402,F401  (registers the Plotly template)
 from core.state import init_state  # noqa: E402
 
-st.set_page_config(page_title="Football Intelligence (Prototype)", layout="wide", initial_sidebar_state="expanded")
+# ?mode=mobile (used by the Android app): only the Video Biomechanics Lab, no sidebar or page list
+MOBILE = st.query_params.get("mode") == "mobile"
+st.set_page_config(page_title="Football Intelligence (Prototype)", layout="wide", initial_sidebar_state="collapsed" if MOBILE else "expanded")
 
 CSS = """
 <style>
@@ -49,5 +51,11 @@ pages = [
     st.Page(D + "09_recommendations.py", title="Recommendations"),
     st.Page(D + "10_reports.py", title="Reports"),
     st.Page(D + "11_data_simulation_control.py", title="Data & Simulation Control"),
+    st.Page(D + "12_video_biomechanics_lab.py", title="Video Biomechanics Lab"),
+    st.Page(D + "13_sensor_hub.py", title="Sensor Hub"),
 ]
-st.navigation(pages).run()
+if MOBILE:
+    st.navigation([st.Page(D + "12_video_biomechanics_lab.py", title="Video Biomechanics Lab", default=True)],
+                  position="hidden").run()
+else:
+    st.navigation(pages).run()
