@@ -264,3 +264,6 @@ local.properties
 *.aab
 *.keystore
 *.jks
+
+# Team Match Lab projects (detections and player names of real people)
+matches/

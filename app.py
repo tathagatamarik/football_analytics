@@ -53,6 +53,7 @@ pages = [
     st.Page(D + "11_data_simulation_control.py", title="Data & Simulation Control"),
     st.Page(D + "12_video_biomechanics_lab.py", title="Video Biomechanics Lab"),
     st.Page(D + "13_sensor_hub.py", title="Sensor Hub"),
+    st.Page(D + "14_team_match_lab.py", title="Team Match Lab"),
 ]
 if MOBILE:
     st.navigation([st.Page(D + "12_video_biomechanics_lab.py", title="Video Biomechanics Lab", default=True)],

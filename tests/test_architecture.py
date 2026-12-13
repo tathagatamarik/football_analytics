@@ -19,7 +19,7 @@ def _imports(path: Path) -> set[str]:
 
 
 def test_analytics_does_not_import_simulation():
-    for pkg in ("analytics", "computer_vision", "visualizations", "reports"):
+    for pkg in ("analytics", "computer_vision", "visualizations", "reports", "match_analysis"):
         for p in (ROOT / pkg).glob("*.py"):
             bad = [m for m in _imports(p) if m == "simulation" or m.startswith("simulation.")]
             assert not bad, f"{p.relative_to(ROOT)} imports {bad}"

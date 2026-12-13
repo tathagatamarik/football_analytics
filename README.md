@@ -16,6 +16,7 @@ A Streamlit application that shows how a club could combine wearable GNSS / IMU 
 - **Reports** – player and team reports (PDF + CSV) with separate *Observed*, *Algorithmic* and *Interpretation* sections.
 - **Data & Simulation Control** – scenario, seed, duration, targets, thresholds, validation, dataset browser, export.
 - **Video Biomechanics Lab** – upload a phone clip (kick, sprint and drop landing) or run a simulated demo; 2D pose, joint angles, key frames, metrics against coaching reference bands, cues and drills. Needs no sensors; the Android app opens this page (docs/MOBILE_APK_OPTIONS.md). Sources: simulated demo, video upload, or a few seconds captured from an RTSP / HTTP camera stream.
+- **Team Match Lab** – whole-team analysis from one fixed match camera: pitch calibration by marking points, player detection and tracking in pitch metres, teams by shirt colour (goalkeepers included), heatmaps, team shape (width, depth, compactness, defensive line), distance by speed band, event tagging and annotated clips, and a single-file HTML report for phones. Full matches are processed with `tools/process_match.py`. A synthetic match with known ground truth shows the accuracy (docs/TEAM_ANALYSIS.md).
 - **Sensor Hub** – one slot per prototype sensor with a placeholder connection (real wire format and parser on synthetic packets) and a device mode; shows raw records and the app tables they map to (docs/SENSOR_INTEGRATION_FLOW.md).
 
 Methods are documented in [docs/METHODOLOGY.md](docs/METHODOLOGY.md), design in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), choices in [docs/DECISIONS.md](docs/DECISIONS.md) and the path to real devices in [docs/HARDWARE_INTEGRATION.md](docs/HARDWARE_INTEGRATION.md).
@@ -93,6 +94,7 @@ Preparation: open **Data & Simulation Control**, choose scenario `combined_demo`
 - **Simulation realism.** The match model is a 1 Hz team-shape and speed-mode simulation, not a physics or agent-based football engine. Distributions are plausible, not calibrated to a specific league or device.
 - **Generic YOLO.** COCO weights miss or confuse the ball and struggle with small, occluded or motion-blurred players; ByteTrack identities switch after occlusions; team colour clustering fails with similar kits.
 - **Homography.** Needs at least 4 accurate correspondences on a static camera; broadcast footage with pans and zooms needs per-frame calibration, which is not implemented.
+- **Team Match Lab.** Single-camera estimates; the accuracy figures come from a synthetic match and are upper bounds. It does not detect the ball yet, and it has not been tested on real match footage (docs/TEAM_ANALYSIS.md).
 - **ACWR caveats.** The acute:chronic workload ratio is shown only as a descriptor; its predictive value is debated (mathematical coupling, ratio artefacts).
 - **No clinical validation.** Scores, flags and thresholds are illustrative and must be re-derived from validation studies (see HARDWARE_INTEGRATION.md section 7).
 - **Streamlit Cloud limits.** About 1 GB RAM and shared CPU: keep the demo duration, short video clips and low frame counts there.
